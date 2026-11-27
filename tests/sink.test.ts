@@ -381,6 +381,48 @@ describe("loggily/sink: a line sink that never parks its producers (km 25947)", 
     expect(stderr).not.toContain("loggily sink:")
   }, 30_000)
 
+  test("a path sink appends each line to the file at that path, so a line after a rename (a rotated log) lands in the new file (km 38943)", async () => {
+    // km 38943: the daemon's watchdog writes its kill line to daemon.log, which the daemon rotates to daemon.log.1
+    // past its size bound. An fd held across that rename would put later lines in the rotated file, then in a
+    // deleted one; opening the path for each line follows the rename.
+    const root = mkdtempSync(join(tmpdir(), "loggily-sink-path-"))
+    roots.push(root)
+    const log = join(root, "daemon.log")
+    writeFileSync(log, "kept\n")
+    const script = join(root, "scenario.ts")
+    writeFileSync(
+      script,
+      [
+        `import { openLineSink } from ${JSON.stringify(MODULE)}`,
+        `import { renameSync } from "node:fs"`,
+        `const sink = openLineSink({ path: ${JSON.stringify(log)} })`,
+        `const drained = async () => { while (sink.pending() > 0) await new Promise((resolve) => setTimeout(resolve, 5)) }`,
+        `sink.push("first\\n")`,
+        `await drained()`,
+        `renameSync(${JSON.stringify(log)}, ${JSON.stringify(log + ".1")})`,
+        `sink.push("second\\n")`,
+        `await drained()`,
+        `const { pending } = await sink.close()`,
+        `console.error("PENDING " + pending)`,
+      ].join("\n"),
+    )
+    const child = spawn(process.execPath, [script], {
+      stdio: ["ignore", "ignore", "pipe"],
+    })
+    let stderr = ""
+    child.stderr.setEncoding("utf8")
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk
+    })
+    const guard = setTimeout(() => child.kill("SIGKILL"), 20_000)
+    const [code] = (await once(child, "exit")) as [number | null]
+    clearTimeout(guard)
+    expect(code, stderr).toBe(0)
+    expect(stderr).toContain("PENDING 0")
+    expect(readFileSync(log + ".1", "utf8")).toBe("kept\nfirst\n")
+    expect(readFileSync(log, "utf8")).toBe("second\n")
+  }, 30_000)
+
   test("a line dropped at the bound is refused at once, counted, and the control slots say so", () => {
     const control = new Int32Array(
       new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 7),

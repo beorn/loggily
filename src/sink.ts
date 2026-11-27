@@ -70,9 +70,7 @@ export interface LineSink {
   close(timeoutMs?: number): Promise<{ readonly pending: number }>
 }
 
-export interface LineSinkOptions {
-  /** The file descriptor the writer writes to, 2 for stderr. */
-  readonly fd: number
+export type LineSinkOptions = LineSinkTarget & {
   /** The pending-byte bound; {@link LINE_SINK_PENDING_BYTES} by default. */
   readonly pendingBytes?: number
   /**
@@ -84,6 +82,16 @@ export interface LineSinkOptions {
    */
   readonly onWriterGone?: (reason: string) => void
 }
+
+/**
+ * Where the writer writes: an open `fd` (2 for stderr), or a file `path` it opens for append, writes one line to and
+ * closes again for every line, so a line written after the file was renamed (a log rotated) lands in the new file at
+ * that path, never the renamed one. A path suits rare lines, such as a watchdog's, that must reach a log some other
+ * writer rotates.
+ */
+export type LineSinkTarget =
+  | { readonly fd: number; readonly path?: undefined }
+  | { readonly path: string; readonly fd?: undefined }
 
 /**
  * Post one line through a producer port, from any thread. Returns at once:
@@ -119,13 +127,23 @@ export function postSinkLine(
  * once the kernel took the whole line, so a zero counter means written.
  */
 export const LINE_SINK_WORKER_SOURCE = `
-const { writeSync } = require("node:fs")
+const { closeSync, openSync, writeSync } = require("node:fs")
 const { parentPort, workerData } = require("node:worker_threads")
 const control = new Int32Array(workerData.control)
-const fd = workerData.fd
+const path = workerData.path
+const target = path === null ? "fd " + workerData.fd : path
 const encoder = new TextEncoder()
 const sleeper = new Int32Array(new SharedArrayBuffer(4))
+// A path is opened for append around each write, so a rename between lines (a rotated log) moves no later line.
 const write = (bytes) => {
+  const fd = path === null ? workerData.fd : openSync(path, "a")
+  try {
+    writeAll(fd, bytes)
+  } finally {
+    if (path !== null) closeSync(fd)
+  }
+}
+const writeAll = (fd, bytes) => {
   let offset = 0
   let waitMs = 2
   while (offset < bytes.length) {
@@ -154,12 +172,19 @@ const marker = () => {
   const first = Atomics.exchange(control, 2, 0)
   const now = (((Date.now() / 1000) | 0) - Atomics.load(control, 6)) | 0
   const blockedS = first > 0 ? Math.max(0, now - (first - 1)) : 0
-  return "(" + dropped + " line" + (dropped === 1 ? "" : "s") + " dropped while fd " + fd + " was blocked for " + blockedS + "s)"
+  return "(" + dropped + " line" + (dropped === 1 ? "" : "s") + " dropped while " + target + " was blocked for " + blockedS + "s)"
 }
 const onLine = (bytes) => {
   const prefix = marker()
-  if (prefix !== null) write(encoder.encode(prefix + " "))
-  write(bytes)
+  if (prefix === null) write(bytes)
+  else {
+    // One write for the marker and its line, so another appender to the same file cannot land between them.
+    const head = encoder.encode(prefix + " ")
+    const both = new Uint8Array(head.length + bytes.length)
+    both.set(head)
+    both.set(bytes, head.length)
+    write(both)
+  }
   Atomics.sub(control, 0, bytes.length)
   Atomics.notify(control, 0)
 }
@@ -182,7 +207,7 @@ const listen = (port) => {
 listen(parentPort)
 `
 
-/** Open a sink on `fd`: one writer worker, unref'd so it never keeps a finished process alive. */
+/** Open a sink on `fd` or `path`: one writer worker, unref'd so it never keeps a finished process alive. */
 export function openLineSink(options: LineSinkOptions): LineSink {
   const bound = options.pendingBytes ?? LINE_SINK_PENDING_BYTES
   if (!Number.isInteger(bound) || bound <= 0) {
@@ -198,7 +223,11 @@ export function openLineSink(options: LineSinkOptions): LineSink {
   Atomics.store(control, OPENED, (Date.now() / 1000) | 0)
   const worker = new Worker(LINE_SINK_WORKER_SOURCE, {
     eval: true,
-    workerData: { fd: options.fd, control: controlBuffer },
+    workerData: {
+      fd: options.fd ?? null,
+      path: options.path ?? null,
+      control: controlBuffer,
+    },
   })
   worker.unref()
   let closed = false
@@ -210,7 +239,8 @@ export function openLineSink(options: LineSinkOptions): LineSink {
   // thread, the same as a direct stderr write does today.
   const notice = (text: string): void => {
     try {
-      writeSync(options.fd, text)
+      // A path sink has no fd of its own to fail on: its notice goes to stderr.
+      writeSync(options.fd ?? 2, text)
     } catch {
       // silent-fallback-allow: the notice is best effort. A full non-blocking fd (EAGAIN) or a gone reader (EPIPE)
       // drops it, and nothing on this thread may wait for fd 2: waiting here is the stall the sink exists to end.
@@ -224,7 +254,7 @@ export function openLineSink(options: LineSinkOptions): LineSink {
     gone = true
     options.onWriterGone?.(reason)
     notice(
-      `loggily sink: its writer is gone (${reason}), so lines to fd ${options.fd} stop here\n`,
+      `loggily sink: its writer is gone (${reason}), so lines to ${options.path ?? `fd ${options.fd}`} stop here\n`,
     )
   }
   worker.on("error", (error: unknown) => {

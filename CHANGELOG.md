@@ -26,6 +26,11 @@ for it land under this heading before it goes to npm.
   - A worker's console Error crosses to the main thread as these attributes (`WorkerConsoleMessage.exception`), not as
     a plain `{name, message, stack}` object.
 
+- **Added: a line sink on a file path.** `openLineSink({ path })` opens the file for append, writes one line and closes
+  it, for every line, so a line written after the file was renamed (a log rotated) lands in the new file at that path.
+  It suits rare lines that must reach a log some other writer rotates: the km daemon's watchdog writes its kill line to
+  daemon.log this way (km 38943). A drop marker and its line now go out in one write.
+
 ## 0.13.1
 
 - A regular-file writer whose last byte is not LF sends one leading newline
