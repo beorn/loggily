@@ -24,8 +24,9 @@ describe("universal runtime compatibility", () => {
           name: "browser-has-no-node-builtins",
           setup(build) {
             build.onResolve({ filter: /.*/ }, ({ path }) => {
-              if (isBuiltin(path))
+              if (isBuiltin(path)) {
                 throw new Error(`Browser entry imports ${path}`)
+              }
               return null
             })
           },
