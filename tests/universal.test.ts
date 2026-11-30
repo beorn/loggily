@@ -93,6 +93,9 @@ describe("universal runtime compatibility", () => {
 
   describe("browser entry createFileWriter stub", () => {
     test("throws with helpful message", async () => {
+      // Host test setup may import the Node entry and register its file writer.
+      // A browser-only graph starts with no Node capabilities installed.
+      vi.resetModules()
       const { createFileWriter, createLogger } =
         await import("../src/index.browser.ts")
       expect(() => createFileWriter()).toThrow("not available in browser")
