@@ -1,5 +1,5 @@
 import { colors as pc } from "./colors.js"
-import { createFileWriter } from "./file-writer.js"
+import { logFileWriterFactory } from "./file-writer-factory.js"
 import { setIdFormat, validateSampleRate } from "./tracing.js"
 import type { IdFormat } from "./tracing.js"
 import { formatErrorText } from "./exception.js"
@@ -317,7 +317,12 @@ function createFileSink(
   path: string,
   format: LogFormat,
 ): { write: (event: Event) => void; dispose: () => void } {
-  const writer = createFileWriter(path)
+  if (logFileWriterFactory === null) {
+    throw new Error(
+      "File logging is not available in this runtime. Use a writable sink in the config array instead.",
+    )
+  }
+  const writer = logFileWriterFactory(path)
   const formatter = format === "json" ? formatJSONEvent : formatConsoleEvent
   return {
     write: (event: Event) => writer.write(formatter(event)),

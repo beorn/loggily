@@ -8,8 +8,34 @@
 
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest"
 import { fileURLToPath } from "node:url"
+import { isBuiltin } from "node:module"
 
 describe("universal runtime compatibility", () => {
+  test("the complete browser entry bundles without Node builtins", async () => {
+    // #39776: KM Canvas could not load because pipeline imported file-writer
+    // transitively. Direct-import source checks missed that edge.
+    const result = await Bun.build({
+      entrypoints: [
+        fileURLToPath(new URL("../src/index.browser.ts", import.meta.url)),
+      ],
+      target: "browser",
+      plugins: [
+        {
+          name: "browser-has-no-node-builtins",
+          setup(build) {
+            build.onResolve({ filter: /.*/ }, ({ path }) => {
+              if (isBuiltin(path))
+                throw new Error(`Browser entry imports ${path}`)
+              return null
+            })
+          },
+        },
+      ],
+    })
+    expect(result.success, result.logs.map(String).join("\n")).toBe(true)
+    expect(result.outputs).toHaveLength(1)
+  })
+
   describe("core module (no fs dependency)", () => {
     test("core.ts does not import node:fs", async () => {
       const coreSource = await Bun.file(
@@ -66,8 +92,12 @@ describe("universal runtime compatibility", () => {
 
   describe("browser entry createFileWriter stub", () => {
     test("throws with helpful message", async () => {
-      const { createFileWriter } = await import("../src/index.browser.ts")
+      const { createFileWriter, createLogger } =
+        await import("../src/index.browser.ts")
       expect(() => createFileWriter()).toThrow("not available in browser")
+      expect(() => createLogger("browser", [{ file: "/dev/null" }])).toThrow(
+        "File logging is not available in this runtime",
+      )
     })
   })
 

@@ -46,6 +46,8 @@ import {
 import { createConsoleSink as createStructuredConsoleSink } from "./console-sinks.js"
 import { withRedaction } from "./redaction.js"
 import { exceptionAttributes, takeDataException } from "./exception.js"
+import { logFileWriterFactory } from "./file-writer-factory.js"
+export { _setLogFileWriterFactory } from "./file-writer-factory.js"
 
 import {
   createMetricsCollector as _createMetricsCollector,
@@ -855,17 +857,6 @@ function defaultOutput(): ConditionalLogger | undefined {
   return _defaultOutputs.at(-1)?.host
 }
 
-// File writer factory — set by index.ts (avoids node:fs in core.ts for browser compat)
-let _logFileWriterFactory:
-  | ((path: string) => { write: (s: string) => void; close: () => void })
-  | null = null
-/** @internal */
-export function _setLogFileWriterFactory(
-  factory: typeof _logFileWriterFactory,
-): void {
-  _logFileWriterFactory = factory
-}
-
 /**
  * Plugin: read defaults from environment variables (LOG_LEVEL, DEBUG, LOG_FORMAT, TRACE, LOG_FILE).
  * Included by default. Omit to disable env-var behavior entirely.
@@ -993,10 +984,10 @@ function createEnvPipeline(): Pipeline {
   // active path keeps its failure timing. Idempotent; dispose() blocks a sink
   // created after close.
   const ensureFileSink = (): void => {
-    if (disposed || fileSink !== null || !logFile || !_logFileWriterFactory) {
+    if (disposed || fileSink !== null || !logFile || !logFileWriterFactory) {
       return
     }
-    const writer = _logFileWriterFactory(logFile)
+    const writer = logFileWriterFactory(logFile)
     fileSink = (event: Event) => {
       const fmt =
         currentFormat() === "json" ? formatJSONEvent : formatConsoleEvent
