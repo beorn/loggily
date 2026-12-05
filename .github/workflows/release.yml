@@ -1,4 +1,4 @@
-# vendor-kit: release@314302baba3c — generated; edit km/packages/km-infra/vendor-kit/templates/release.yml in km, then re-sync
+# vendor-kit: release@df3c73fd06ba — generated; edit km/packages/km-infra/vendor-kit/templates/release.yml in km, then re-sync
 name: Release
 
 on:
@@ -12,6 +12,9 @@ on:
         description: Ordered JSON array of package names and versions
         required: true
         type: string
+  push:
+    tags:
+      - "release-request/**"
 
 permissions:
   contents: read
@@ -23,6 +26,8 @@ jobs:
       contents: read
     outputs:
       artifact-id: ${{ steps.artifacts.outputs.artifact-id }}
+      request-commit: ${{ steps.request.outputs.commit }}
+      request-packages: ${{ steps.request.outputs.packages }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -36,11 +41,30 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: 1.4.2
+      - name: Resolve the release request tag
+        id: request
+        if: github.event_name == 'push'
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs'
+          import { spawnSync } from 'node:child_process'
+          const fail = message => { throw Error('RELEASE_REQUEST: ' + message) }
+          const match = /^refs\/tags\/release-request\/(.+)@([^@/]+)$/.exec(process.env.GITHUB_REF ?? '')
+          if (!match) fail('tag ' + process.env.GITHUB_REF + ' must be release-request/<package>@<version>')
+          const commit = process.env.GITHUB_SHA ?? ''
+          if (!/^[0-9a-f]{40}$/.test(commit)) fail('tag commit must be a full lowercase SHA')
+          const main = spawnSync('git', ['rev-parse', '--verify', 'refs/remotes/origin/main^{commit}'], { encoding: 'utf8' })
+          if (main.status !== 0) fail('origin/main is not fetched, so the tag commit cannot be proved on main')
+          const onMain = spawnSync('git', ['merge-base', '--is-ancestor', commit, 'refs/remotes/origin/main'], { encoding: 'utf8' })
+          if (onMain.status === 1) fail('tag commit ' + commit + ' is not on main')
+          if (onMain.status !== 0) fail('cannot test tag commit ' + commit + ' against main: git exited ' + onMain.status + ' ' + (onMain.stderr ?? '').trim())
+          appendFileSync(process.env.GITHUB_OUTPUT, 'commit=' + commit + '\npackages=' + JSON.stringify([{ name: match[1], version: match[2] }]) + '\n')
+          NODE
 
       - name: Validate dispatch identity and planned package versions
         env:
-          RELEASE_COMMIT: ${{ inputs.commit }}
-          RELEASE_PACKAGES: ${{ inputs.packages }}
+          RELEASE_COMMIT: ${{ github.event_name == 'push' && steps.request.outputs.commit || inputs.commit }}
+          RELEASE_PACKAGES: ${{ github.event_name == 'push' && steps.request.outputs.packages || inputs.packages }}
         run: |
           node --input-type=module <<'NODE'
           import { readFileSync, writeFileSync } from 'node:fs'
@@ -49,7 +73,7 @@ jobs:
           const fail = message => { throw Error('RELEASE_PREFLIGHT: ' + message) }
           const commit = process.env.RELEASE_COMMIT
           if (!/^[0-9a-f]{40}$/.test(commit ?? '')) fail('commit must be a full lowercase SHA')
-          if (process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || process.env.GITHUB_REF !== 'refs/heads/main') fail('run must dispatch on main')
+          if (!(process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && process.env.GITHUB_REF === 'refs/heads/main') && !(process.env.GITHUB_EVENT_NAME === 'push' && /^refs\/tags\/release-request\/.+@[^@/]+$/.test(process.env.GITHUB_REF ?? ''))) fail('run must dispatch on main or push a release-request/<package>@<version> tag')
           const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' })
           if (head.status !== 0 || head.stdout.trim() !== commit || process.env.GITHUB_SHA !== commit) fail('requested commit, checkout and run SHA differ')
           const npm = spawnSync('npm', ['--version'], { encoding: 'utf8' })
@@ -64,16 +88,17 @@ jobs:
           try { root = JSON.parse(readFileSync('package.json', 'utf8')) }
           catch (error) { fail('invalid root manifest package.json: ' + String(error)) }
           const workspaces = root.workspaces === undefined ? [] : root.workspaces
-          if (!Array.isArray(workspaces)) fail('workspaces must be an array of <dir>/* patterns')
-          const directories = [], exclusions = []
+          if (!Array.isArray(workspaces)) fail('workspaces must be an array of literal directories or <dir>/* patterns')
+          const directories = [], literals = [], exclusions = []
           for (const pattern of workspaces) {
             if (typeof pattern === 'string' && /^![^/*?\[\]{}!\\]+$/.test(pattern) && !pattern.slice(1).startsWith('.')) exclusions.push(pattern.slice(1))
             else if (typeof pattern === 'string' && /^[^/*?\[\]{}!\\]+\/\*$/.test(pattern) && !pattern.startsWith('.')) directories.push(pattern.slice(0, -2))
+            else if (typeof pattern === 'string' && /^[^/*?\[\]{}!\\]+$/.test(pattern) && !pattern.startsWith('.')) literals.push(pattern)
             else fail('unsupported workspace pattern ' + String(pattern) + ' in package.json')
           }
           const paths = tracked.stdout.split('\0').filter(path => {
             const parts = path.split('/')
-            return path === 'package.json' || (parts.length === 3 && directories.includes(parts[0]) && !exclusions.includes(parts[0]) && parts[1] !== '' && parts[2] === 'package.json')
+            return path === 'package.json' || (parts.length === 2 && literals.includes(parts[0]) && !exclusions.includes(parts[0]) && parts[1] === 'package.json') || (parts.length === 3 && directories.includes(parts[0]) && !exclusions.includes(parts[0]) && parts[1] !== '' && parts[2] === 'package.json')
           })
           const manifests = paths.map(path => {
             try { return { path, value: JSON.parse(readFileSync(path, 'utf8')) } }
@@ -195,8 +220,8 @@ jobs:
       - name: Publish verified files through npm Trusted Publishing
         id: publish
         env:
-          RELEASE_COMMIT: ${{ inputs.commit }}
-          RELEASE_PACKAGES: ${{ inputs.packages }}
+          RELEASE_COMMIT: ${{ github.event_name == 'push' && needs.build.outputs.request-commit || inputs.commit }}
+          RELEASE_PACKAGES: ${{ github.event_name == 'push' && needs.build.outputs.request-packages || inputs.packages }}
         run: |
           node --input-type=module <<'NODE'
           import { createHash } from 'node:crypto'
@@ -206,7 +231,7 @@ jobs:
           const fail = message => { throw Error('RELEASE_PUBLISH: ' + message) }
           const commit = process.env.RELEASE_COMMIT
           if (!/^[0-9a-f]{40}$/.test(commit ?? '') || commit !== process.env.GITHUB_SHA) fail('requested commit and run SHA must match a full lowercase SHA')
-          if (process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || process.env.GITHUB_REF !== 'refs/heads/main') fail('run must dispatch on main')
+          if (!(process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && process.env.GITHUB_REF === 'refs/heads/main') && !(process.env.GITHUB_EVENT_NAME === 'push' && /^refs\/tags\/release-request\/.+@[^@/]+$/.test(process.env.GITHUB_REF ?? ''))) fail('run must dispatch on main or push a release-request/<package>@<version> tag')
           const npm = spawnSync('npm', ['--version'], { encoding: 'utf8' })
           const version = /^(\d+)\.(\d+)\.(\d+)$/.exec(npm.stdout.trim())
           if (npm.status !== 0 || !version || Number(version[1]) < 11 || (Number(version[1]) === 11 && (Number(version[2]) < 5 || (Number(version[2]) === 5 && Number(version[3]) < 1)))) fail('npm >=11.5.1 required; found ' + npm.stdout.trim())
