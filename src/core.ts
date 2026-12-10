@@ -901,28 +901,21 @@ export function withEnvDefaults(): LoggerPlugin {
       return null // consume the event (env pipeline handles all output)
     }
 
-    // Props are passed as the first config element to include them in log output
-    if (configOrProps && typeof configOrProps === "object") {
-      // Object props — create logger with props + env pipeline
-      // We need to pass props AND a config array. But factory only accepts one or the other.
-      // Solution: create via factory with config array, then the child() with props.
-      const logger = factory(name, [
-        ...samplingDefaults,
-        { level: "trace" as LogLevel },
-        envStage,
-      ])
-      return applyNamespaceGating(
-        logger.child(configOrProps as Record<string, unknown>),
-      )
+    const logger = factory(name, [
+      ...samplingDefaults,
+      { level: "trace" as LogLevel },
+      envStage,
+    ])
+    const selected =
+      configOrProps && typeof configOrProps === "object"
+        ? logger.child(configOrProps as Record<string, unknown>)
+        : logger
+    const dispose = selected[Symbol.dispose].bind(selected)
+    selected[Symbol.dispose] = () => {
+      envPipeline.dispose()
+      dispose()
     }
-
-    return applyNamespaceGating(
-      factory(name, [
-        ...samplingDefaults,
-        { level: "trace" as LogLevel },
-        envStage,
-      ]),
-    )
+    return applyNamespaceGating(selected)
   }
 }
 
@@ -987,7 +980,7 @@ function createEnvPipeline(): Pipeline {
     if (disposed || fileSink !== null || !logFile || !logFileWriterFactory) {
       return
     }
-    const writer = logFileWriterFactory(logFile)
+    const writer = logFileWriterFactory(logFile, true)
     fileSink = (event: Event) => {
       const fmt =
         currentFormat() === "json" ? formatJSONEvent : formatConsoleEvent

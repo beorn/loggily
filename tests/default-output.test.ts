@@ -8,7 +8,17 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
-import { existsSync, readFileSync, unlinkSync } from "node:fs"
+import {
+  appendFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  truncateSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import {
@@ -201,6 +211,37 @@ describe("setDefaultOutput", () => {
         else process.env[key] = value
       }
       if (existsSync(file)) unlinkSync(file)
+    }
+  })
+
+  test("namespaces sharing LOG_FILE rotate it once and keep writing to the live file", () => {
+    const directory = mkdtempSync(join(tmpdir(), "loggily-ambient-rotation-"))
+    const path = join(directory, "runtime.jsonl")
+    try {
+      vi.stubEnv("LOG_FILE", path)
+      vi.stubEnv("LOG_FORMAT", "json")
+      vi.stubEnv("LOG_LEVEL", "info")
+      writeFileSync(path, "")
+      truncateSync(path, 32 * 1024 * 1024 - 601)
+      appendFileSync(path, "\n")
+
+      {
+        using first = createLogger("ambient:first")
+        using second = createLogger("ambient:second")
+        first.warn?.("first after rotation " + "a".repeat(650))
+        second.error?.("second after rotation " + "b".repeat(5000))
+      }
+
+      expect(statSync(path + ".1").size).toBe(32 * 1024 * 1024 - 600)
+      expect(existsSync(path + ".2")).toBe(false)
+      const records = readFileSync(path, "utf8").trim().split("\n")
+      expect(records.map((line) => JSON.parse(line).name)).toEqual([
+        "ambient:first",
+        "ambient:second",
+      ])
+    } finally {
+      vi.unstubAllEnvs()
+      rmSync(directory, { recursive: true, force: true })
     }
   })
 })

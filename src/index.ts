@@ -85,14 +85,20 @@ export {
 
 export {
   createFileWriter,
+  createRotatingFileWriter,
   type FileWriter,
   type FileWriterOptions,
 } from "./file-writer.js"
 
 // Wire file writer into core for LOG_FILE env var support
-import { createFileWriter as _cfw } from "./file-writer.js"
+import {
+  createFileWriter as _cfw,
+  openAmbientFileWriter,
+} from "./file-writer.js"
 import { _setLogFileWriterFactory } from "./core.js"
-_setLogFileWriterFactory(_cfw)
+_setLogFileWriterFactory((path, ambient) =>
+  ambient ? openAmbientFileWriter(path) : _cfw(path),
+)
 
 export {
   // oxlint-disable-next-line typescript/no-deprecated -- compatibility export for the deprecated setter
