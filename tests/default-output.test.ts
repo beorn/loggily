@@ -235,9 +235,9 @@ describe("setDefaultOutput", () => {
       expect(statSync(path + ".1").size).toBe(32 * 1024 * 1024 - 600)
       expect(existsSync(path + ".2")).toBe(false)
       const records = readFileSync(path, "utf8").trim().split("\n")
-      expect(records.map((line) => JSON.parse(line).name)).toEqual([
-        "ambient:first",
-        "ambient:second",
+      expect(records.map((line) => JSON.parse(line))).toMatchObject([
+        { name: "ambient:first" },
+        { name: "ambient:second" },
       ])
     } finally {
       vi.unstubAllEnvs()
