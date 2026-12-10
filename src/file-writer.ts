@@ -242,8 +242,7 @@ function rotationSize(path: string): number | null {
     const file = statSync(path)
     return file.isFile() ? file.size : null
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT")
-      return 0
+    if (errnoCode(error) === "ENOENT") return 0
     throw error
   }
 }
@@ -269,12 +268,7 @@ export function createRotatingFileWriter(
         try {
           rename(`${path}.${generation}`, `${path}.${generation + 1}`)
         } catch (error) {
-          if (!(
-            error instanceof Error &&
-            "code" in error &&
-            error.code === "ENOENT"
-          ))
-            throw error
+          if (errnoCode(error) !== "ENOENT") throw error
         }
       }
       rename(path, `${path}.1`)
