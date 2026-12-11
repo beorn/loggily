@@ -247,6 +247,24 @@ function rotationSize(path: string): number | null {
   }
 }
 
+/** How many bytes a rotating writer adds before it reads its file's size on disk again, when it is not at the bound. */
+const ROTATION_CHECK_BYTES = 1024 * 1024
+/** And at least this often while it writes, so lines another process's rotation stranded in `log.1` stop within a second. */
+const ROTATION_CHECK_MS = 1000
+/** A rotation takes milliseconds; a lock this old was left by a process that died holding it. */
+const ROTATION_LOCK_STALE_MS = 60_000
+
+/** The regular file at `path` now, by its inode and size; null when there is none. */
+function fileOnDisk(path: string): { readonly ino: number; readonly size: number } | null {
+  try {
+    const file = statSync(path)
+    return file.isFile() ? { ino: file.ino, size: file.size } : null
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") return null
+    throw error
+  }
+}
+
 export function createRotatingFileWriter(
   path: string,
   options: RotatingFileWriterOptions = {},
@@ -256,6 +274,11 @@ export function createRotatingFileWriter(
   const rename = options.rename ?? renameSync
   const remove =
     options.remove ?? ((target: string) => rmSync(target, { force: true }))
+  // Every process appending to this path may rotate it (@cto pmr-2026-12-11 #4): the size that decides is the file's own
+  // on disk, read again each second this writer writes and each 1/32 of the bound it adds (at most a mebibyte), and one
+  // rotation at a time holds the lock file beside it. So N writers overshoot the bound by at most N such steps.
+  const lockPath = `${path}.rotate-lock`
+  const checkEvery = Math.max(1, Math.min(ROTATION_CHECK_BYTES, Math.floor(maxBytes / 32)))
   let failure: string | undefined
 
   // Rotation happens only with the writer closed, so every buffered line lands in the file it was meant for.
@@ -280,15 +303,48 @@ export function createRotatingFileWriter(
     }
   }
 
+  /**
+   * Runs `work` holding the rotation lock: "busy" when another process holds it (its rotation is under way, and this
+   * writer finds the new file at its next check), "failed" when the lock can't be taken at all, which is reported as a
+   * failed rotation. A lock older than ROTATION_LOCK_STALE_MS is a crashed holder's, taken over once.
+   */
+  const withRotationLock = (work: () => void): "done" | "busy" | "failed" => {
+    let lock: number
+    try {
+      lock = openSync(lockPath, "wx")
+    } catch (error) {
+      if (errnoCode(error) !== "EEXIST") {
+        failure = `cannot take the rotation lock ${lockPath}: ${error instanceof Error ? error.message : String(error)}`
+        return "failed"
+      }
+      try {
+        if (Date.now() - statSync(lockPath).mtimeMs < ROTATION_LOCK_STALE_MS) return "busy"
+        rmSync(lockPath, { force: true })
+        lock = openSync(lockPath, "wx")
+      } catch {
+        return "busy"
+      }
+    }
+    try {
+      work()
+    } finally {
+      closeSync(lock)
+      rmSync(lockPath, { force: true })
+    }
+    return "done"
+  }
+
   if (stdStreamFd(path) !== null) return createFileWriter(path)
   const initialSize = rotationSize(path)
   if (initialSize === null) return createFileWriter(path)
-  let written = initialSize
-  if (written > maxBytes) {
-    rotate()
-    if (failure === undefined) written = 0
-  }
+  // Another process may have rotated it since the size above was read: only a file still over the bound moves. When
+  // another holds the lock it is rotating now, and this writer appends to whichever file is live and checks again.
+  if (initialSize > maxBytes) withRotationLock(() => { if ((rotationSize(path) ?? 0) > maxBytes) rotate() })
   let writer = createFileWriter(path)
+  let held = fileOnDisk(path)
+  let written = held?.size ?? 0
+  let sinceCheck = 0
+  let checkedAt = Date.now()
   const reportFailure = (): void => {
     if (failure === undefined) return
     const text = JSON.stringify({
@@ -305,22 +361,52 @@ export function createRotatingFileWriter(
   let limit = failure === undefined ? maxBytes : written + maxBytes
   reportFailure()
 
+  /** This writer appends to the live path again: its file and its size are the ones on disk now. */
+  const reopen = (): void => {
+    writer.close()
+    writer = createFileWriter(path)
+    held = fileOnDisk(path)
+    written = held?.size ?? 0
+  }
+
+  /** Before `bytes` more: reads the file on disk and rotates it when it, not this writer's own count, is over the bound. */
+  const settle = (bytes: number): void => {
+    writer.flush()
+    const now = fileOnDisk(path)
+    if (now === null || held === null || now.ino !== held.ino) {
+      // Another process rotated (or removed) the file this writer holds: nothing moves, the next lines go to the live one.
+      reopen()
+      limit = maxBytes
+      return
+    }
+    written = now.size
+    if (written + bytes <= limit) return
+    const taken = withRotationLock(() => {
+      const again = fileOnDisk(path)
+      // Rotated by another process between the read above and the lock: this writer only reopens.
+      if (again === null || again.ino !== held?.ino || again.size + bytes <= limit) return
+      writer.close()
+      rotate()
+    })
+    if (taken === "busy") return
+    const failed = failure !== undefined
+    reopen()
+    if (failed) {
+      reportFailure()
+      limit = written + maxBytes
+    } else {
+      limit = maxBytes
+    }
+  }
+
   return {
     write(line: string): void {
       const bytes = Buffer.byteLength(line) + 1
-      if (written > 0 && written + bytes > limit) {
-        writer.flush()
-        writer.close()
-        rotate()
-        const failed = failure !== undefined
-        writer = createFileWriter(path)
-        if (failed) {
-          reportFailure()
-          limit = written + maxBytes
-        } else {
-          written = 0
-          limit = maxBytes
-        }
+      sinceCheck += bytes
+      if (written > 0 && (written + bytes > limit || sinceCheck >= checkEvery || Date.now() - checkedAt >= ROTATION_CHECK_MS)) {
+        sinceCheck = 0
+        checkedAt = Date.now()
+        settle(bytes)
       }
       writer.write(line)
       written += bytes
