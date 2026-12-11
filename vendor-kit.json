@@ -10,8 +10,7 @@
   "vars": {
     "testCommand": "bun run test",
     "bunVersion": "1.4.2",
-    "linksCronMinute": "10",
-    "releaseRequestTag": "true"
+    "linksCronMinute": "10"
   },
   "overrides": {
     "oxfmt": "printWidth 80 + repo-local schema path \u2014 reflowing the repo to 120 not worth it"
