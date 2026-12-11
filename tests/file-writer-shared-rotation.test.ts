@@ -3,7 +3,7 @@
  * Rotation must follow the file's size on disk, one rotation at a time, so N writers keep the same history as one.
  * Two writers in one process stand in for two processes here: they share nothing but the path.
  */
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, expect, test } from "vitest"
@@ -15,7 +15,10 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "loggily-shared-rotation-"))
   path = join(directory, "runtime.jsonl")
 })
-afterEach(() => rmSync(directory, { recursive: true, force: true }))
+afterEach(() => {
+  chmodSync(directory, 0o755)
+  rmSync(directory, { recursive: true, force: true })
+})
 
 /** A 100-byte record (99 characters and its newline) that names itself. */
 const line = (n: number): string => `line ${String(n).padStart(3, "0")} `.padEnd(99, "x")
@@ -67,4 +70,23 @@ test("while another process holds the rotation lock nothing moves; the next writ
   writer.close()
   expect(readFileSync(`${path}.1`, "utf8").split("\n").filter(Boolean)).toHaveLength(2)
   expect(readFileSync(path, "utf8")).toBe(line(2) + "\n")
+})
+
+// @cto pmr-1211-C (#43731): a crashed holder's lock that can't be removed is a failed rotation, said in the log; were it
+// "busy", rotation would stop for good with nothing said while the shared file grew without bound. root removes it anyway.
+test.skipIf(process.getuid?.() === 0)("a stale rotation lock that can't be removed is reported as a failed rotation, never a quiet busy", () => {
+  writeFileSync(path, line(0).padEnd(949, "y") + "\n")
+  const lock = `${path}.rotate-lock`
+  writeFileSync(lock, "")
+  const crashed = new Date(Date.now() - 10 * 60_000)
+  utimesSync(lock, crashed, crashed)
+  chmodSync(directory, 0o555)
+  const writer = createRotatingFileWriter(path, { maxBytes: 1000, generations: 2 })
+  writer.write(line(1))
+  writer.close()
+  expect(existsSync(`${path}.1`), "nothing moved").toBe(false)
+  const warned = readFileSync(path, "utf8").split("\n").filter((text) => text.includes("log rotation failed"))
+  expect(warned).toHaveLength(1)
+  expect(warned[0]).toContain(`cannot take over the stale rotation lock ${lock}`)
+  expect(warned[0]).toContain("EACCES")
 })

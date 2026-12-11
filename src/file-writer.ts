@@ -306,7 +306,10 @@ export function createRotatingFileWriter(
   /**
    * Runs `work` holding the rotation lock: "busy" when another process holds it (its rotation is under way, and this
    * writer finds the new file at its next check), "failed" when the lock can't be taken at all, which is reported as a
-   * failed rotation. A lock older than ROTATION_LOCK_STALE_MS is a crashed holder's, taken over once.
+   * failed rotation. A lock older than ROTATION_LOCK_STALE_MS is a crashed holder's, taken over once: only losing that
+   * race to another writer (the lock gone, ENOENT, or taken first, EEXIST) is "busy"; a lock that can't be removed or
+   * taken (EACCES, a log directory another user owns) is "failed" and named, never a quiet "busy" that stops rotation
+   * for good while the shared file grows without bound (@cto pmr-1211-C, #43731).
    */
   const withRotationLock = (work: () => void): "done" | "busy" | "failed" => {
     let lock: number
@@ -321,8 +324,11 @@ export function createRotatingFileWriter(
         if (Date.now() - statSync(lockPath).mtimeMs < ROTATION_LOCK_STALE_MS) return "busy"
         rmSync(lockPath, { force: true })
         lock = openSync(lockPath, "wx")
-      } catch {
-        return "busy"
+      } catch (takeover) {
+        const code = errnoCode(takeover)
+        if (code === "ENOENT" || code === "EEXIST") return "busy"
+        failure = `cannot take over the stale rotation lock ${lockPath}: ${takeover instanceof Error ? takeover.message : String(takeover)}`
+        return "failed"
       }
     }
     try {
