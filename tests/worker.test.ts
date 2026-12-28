@@ -443,6 +443,41 @@ describe("createWorkerConsoleHandler", () => {
 // ============ Console End-to-End ============
 
 describe("console end-to-end forwarding", () => {
+  test("keeps field policy in forwarded arguments and both handlers", () => {
+    const messages: WorkerConsoleMessage[] = []
+    const args = [
+      "login",
+      { nested: { password: "sample-one" } },
+      { token: "sample-two", count: 42 },
+    ]
+    forwardConsole((message) => messages.push(structuredClone(message)))
+    console.log(...args)
+    restoreConsole()
+    for (const handle of [
+      createWorkerLogHandler(),
+      createWorkerConsoleHandler(),
+    ]) {
+      handle({ ...messages[0]!, args })
+    }
+    expect(consoleOutput).toHaveLength(2)
+    for (const { message } of consoleOutput) {
+      expect(message).toContain("42")
+      expect(message).toContain("[REDACTED]")
+      expect.soft(message).not.toContain("sample-")
+    }
+    expect(JSON.stringify(messages)).not.toContain("sample-")
+    expect(JSON.stringify(args)).toContain("sample-one")
+  })
+
+  test("also applies the field policy when posting fails", () => {
+    forwardConsole(() => {
+      throw new Error("unavailable")
+    })
+    console.warn("login", { password: "sample", count: 42 })
+    expect(consoleOutput[0]!.message).toContain("42")
+    expect(consoleOutput[0]!.message).not.toContain("sample")
+  })
+
   test("worker -> main thread flow", () => {
     // Simulate worker side
     const messages: WorkerConsoleMessage[] = []
@@ -530,7 +565,7 @@ describe("createWorkerLogger", () => {
     const mockPostMessage = (msg: unknown) => posted.push(msg)
 
     const log = createWorkerLogger(mockPostMessage, "km:worker:test")
-    log.info?.("hello world", { key: "value" })
+    log.info?.("hello world", { key: "value", password: "sample" })
 
     expect(posted.length).toBeGreaterThanOrEqual(1)
     const event = posted[0] as LogEvent
@@ -539,6 +574,8 @@ describe("createWorkerLogger", () => {
     expect(event.namespace).toBe("km:worker:test")
     expect(event.message).toBe("hello world")
     expect(event.props).toEqual(expect.objectContaining({ key: "value" }))
+    expect(event.props?.password).toBe("[REDACTED]")
+    expect(JSON.stringify(posted)).not.toContain("sample")
   })
 
   test("posts all log levels", () => {

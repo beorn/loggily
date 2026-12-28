@@ -18,6 +18,7 @@ import {
   withConfigMetrics,
   withEnvDefaults,
   withRedaction,
+  writeSpan,
   withSpans,
   resetIds,
   createFileWriter,
@@ -954,6 +955,56 @@ describe("full composition chain", () => {
 
 describe("withRedaction", () => {
   const replacement = "[REDACTED]"
+
+  test("applies the same field policy to records and maps", () => {
+    const seen: Event[] = []
+    const log = createLogger("fields", [
+      (event) => {
+        seen.push(event)
+        return event
+      },
+    ])
+    const keys = ["APIKey", "DBPassword", "JWTToken", "apikey", "accesstoken"]
+    const fields = Object.fromEntries(keys.map((key) => [key, "sample"]))
+    const map = new Map(
+      Object.entries({ ...fields, password: "sample", monkey: "ok" }),
+    )
+    log.info?.("fields", { ...fields, map })
+    const props = seen[0]!.props!
+    expect
+      .soft(keys.map((key) => props[key]))
+      .toEqual(keys.map(() => replacement))
+    expect([...(props.map as Map<string, string>).values()]).toEqual([
+      ...keys.map(() => replacement),
+      replacement,
+      "ok",
+    ])
+    expect(map.get("password")).toBe("sample")
+  })
+
+  test("manual spans reach writers through the same field policy", () => {
+    const previous = process.env.TRACE
+    const seen: Event[] = []
+    const unsubscribe = addWriter((_, _level, _name, event) => seen.push(event))
+    const attrs = { password: "sample", trace_id: "a".repeat(32) }
+    try {
+      enableSpans()
+      writeSpan("manual", 42, attrs)
+      expect(seen).toMatchObject([
+        {
+          kind: "span",
+          duration: 42,
+          traceId: attrs.trace_id,
+          props: { password: replacement, trace_id: attrs.trace_id },
+        },
+      ])
+      expect(attrs.password).toBe("sample")
+    } finally {
+      unsubscribe()
+      if (previous === undefined) disableSpans()
+      else process.env.TRACE = previous
+    }
+  })
 
   /**
    * @failure Opaque CLI credentials leak in process evidence even when generic string redaction is enabled.

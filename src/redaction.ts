@@ -6,7 +6,10 @@ export interface RedactionOptions {
   replacement?: string
 }
 
+const DEFAULT_REPLACEMENT = "[REDACTED]"
 const SECRET_KEY_TERMS = [
+  "accesstoken",
+  "apikey",
   "auth",
   "authorization",
   "cookie",
@@ -62,7 +65,7 @@ export function withRedaction(options: RedactionOptions = {}): LoggerPlugin {
 }
 
 function createRedactionStage(options: RedactionOptions): Stage {
-  const replacement = options.replacement ?? "[REDACTED]"
+  const replacement = options.replacement ?? DEFAULT_REPLACEMENT
   return (event) => redactEvent(event, replacement)
 }
 
@@ -94,11 +97,11 @@ function redactEvent(event: Event, replacement: string): Event {
   }
 }
 
-function redactValue(
+export function redactValue(
   value: unknown,
-  replacement: string,
-  seen: WeakMap<object, unknown>,
-  redactStringValues: boolean,
+  replacement = DEFAULT_REPLACEMENT,
+  seen = new WeakMap<object, unknown>(),
+  redactStringValues = true,
   argv = false,
 ): unknown {
   if (typeof value === "string") {
@@ -143,7 +146,9 @@ function redactValue(
     for (const [key, entry] of value) {
       clone.set(
         redactValue(key, replacement, seen, true),
-        redactValue(entry, replacement, seen, true),
+        typeof key === "string" && isSecretKey(key)
+          ? replacement
+          : redactValue(entry, replacement, seen, true),
       )
     }
     return clone
@@ -263,6 +268,7 @@ function redactArgv(
 
 export function isSecretKey(key: string): boolean {
   const normalized = key
+    .replace(/([A-Z])([A-Z][a-z])/gu, "$1_$2")
     .replace(/([a-z0-9])([A-Z])/gu, "$1_$2")
     .replaceAll(/[^a-z0-9]+/giu, "_")
     .toLowerCase()

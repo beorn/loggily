@@ -1253,7 +1253,8 @@ export function writeSpan(
   duration: number,
   attrs: Record<string, unknown>,
 ): void {
-  createEnvPipeline().dispatch({
+  using logger = createLogger(namespace)
+  logger.dispatch({
     kind: "span",
     time: Date.now(),
     namespace,

@@ -361,7 +361,7 @@ describe("a worker console Error", () => {
     )
   })
 
-  test("causes go through the same builder and token patterns are redacted on the main side", () => {
+  test("causes go through the same builder and are redacted in transit and on the main side", () => {
     const messages = fromWorker(() =>
       console.error(
         new Error("outer", { cause: new Error("inner Bearer worker.token.x") }),
@@ -371,6 +371,7 @@ describe("a worker console Error", () => {
     expect(String(line!["exception.stacktrace"])).toContain(
       "Caused by: Error: inner",
     )
+    expect(JSON.stringify(messages)).not.toContain("worker.token.x")
     expect(JSON.stringify(line)).not.toContain("worker.token.x")
   })
 })

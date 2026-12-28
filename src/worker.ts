@@ -50,6 +50,7 @@ import {
   formatErrorText,
   type ExceptionAttributes,
 } from "./exception.js"
+import { redactValue, withRedaction } from "./redaction.js"
 import type {
   Event,
   LogEvent,
@@ -148,12 +149,13 @@ export function forwardConsole(
     "trace",
   ] as const) {
     console[level] = (...args: unknown[]) => {
+      let safe: WorkerConsoleMessage | undefined
       try {
         // Sanitize non-cloneable values before postMessage (structuredClone rejects them). An Error is sent as the
         // one exception shape: the first as attributes beside `name: message`, any other as its full text, so its
         // code, stack and causes survive whatever the clone keeps of a custom Error.
         let exception: ExceptionAttributes | undefined
-        const safe = args.map((a) => {
+        const printable = args.map((a) => {
           if (typeof a === "function") {
             return `[Function: ${a.name || "anonymous"}]`
           }
@@ -163,16 +165,21 @@ export function forwardConsole(
           exception = exceptionAttributes(a)
           return `${a.name}: ${a.message}`
         })
-        postMessage({
+        const message: WorkerConsoleMessage = {
           type: "console",
           level,
           namespace,
-          args: safe,
+          args: printable,
           timestamp: Date.now(),
           ...(exception === undefined ? {} : { exception }),
-        })
+        }
+        safe = redactValue(message) as WorkerConsoleMessage
+        postMessage(safe)
       } catch {
-        originalConsole?.[level](...args)
+        originalConsole?.[level](
+          "loggily: could not forward worker console message",
+          ...(safe?.args ?? []),
+        )
       }
     }
   }
@@ -250,7 +257,7 @@ export function createWorkerLogger(
 ): ConditionalLogger {
   const transport = workerTransportStage(postMessage)
   const config: ConfigElement[] = [{ level: "trace" as const }, transport]
-  const factory = pipe(baseCreateLogger, withSpans())
+  const factory = pipe(baseCreateLogger, withRedaction(), withSpans())
   const logger = factory(namespace, config)
   return props ? logger.child(props) : logger
 }
@@ -340,12 +347,13 @@ function safeStringify(value: unknown): string {
 
 /** Format console args into a message string and optional data object */
 function formatConsoleArgs(
-  args: unknown[],
+  rawArgs: unknown[],
   exception?: ExceptionAttributes,
 ): {
   message: string
   data: Record<string, unknown> | undefined
 } {
+  const args = redactValue(rawArgs) as unknown[]
   const message =
     args.length === 0
       ? ""
