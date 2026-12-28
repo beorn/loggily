@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.1 — 2026-12-28
+
+- Worker logs and `writeSpan` now follow the default logger’s field redaction rules. JSON output keeps working when a value can’t be formatted, and timed file writes report failures.
+
 ## 0.15.0 — 2026-12-28
 
 - **Changed: a log file shared by several processes** (`LOG_FILE`) is rotated by its size on disk, one rotation at a time.
