@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.0 — 2026-12-28
+
+- **Changed: a log file shared by several processes** (`LOG_FILE`) is rotated by its size on disk, one rotation at a time.
+- **Fixed:** a rotation lock that is old and can't be removed counts as a failed rotation, not as a busy one.
+
 ## 0.14.0
 
 Not yet published: 0.14.0 is one coordinated breaking release (ADR-0031, one observability path), and later changes
