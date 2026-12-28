@@ -123,6 +123,31 @@ describe("console sinks receive structured args (not pre-formatted strings)", ()
       },
     )
 
+    test("keeps a browser span readable with unprintable fields", () => {
+      createBrowserConsoleSink()({
+        kind: "span",
+        namespace: "app",
+        name: "work",
+        time: 0,
+        duration: 5,
+        traceId: "trace",
+        spanId: "span",
+        parentId: null,
+        userArgs: [
+          {
+            value: {
+              toJSON() {
+                throw new Error("not printable")
+              },
+            },
+          },
+        ],
+      })
+      expect(spy.mock.calls[0]?.join(" ")).toContain(
+        "[Unserializable properties]",
+      )
+    })
+
     test("uses %c CSS format specifiers for colored level + namespace", () => {
       const sink = createBrowserConsoleSink()
       sink({

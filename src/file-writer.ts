@@ -15,6 +15,7 @@ import {
   writeSync,
 } from "node:fs"
 import { resolve } from "node:path"
+import { reportGuard } from "./pipeline.js"
 
 /** Options for creating an async buffered file writer */
 export interface FileWriterOptions {
@@ -71,6 +72,7 @@ export function createFileWriter(
   let fd: number | null = null
   let timer: ReturnType<typeof setInterval> | null = null
   let closed = false
+  let reported = false
 
   // Std-stream paths (DEBUG_LOG=/dev/stderr et al.) bind the already-open
   // descriptor instead of re-opening the device node: openSync("/dev/stderr",
@@ -93,18 +95,28 @@ export function createFileWriter(
     fs.writeSync(fd, data)
     buffer = ""
     pendingNewline = ""
+    reported = false
+  }
+
+  function flushInBackground(): void {
+    try {
+      flush()
+    } catch (error) {
+      if (reported) return
+      reported = true
+      reportGuard(`could not flush ${filePath}`, error)
+    }
   }
 
   // Set up periodic flush
-  timer = setInterval(flush, flushInterval)
+  timer = setInterval(flushInBackground, flushInterval)
   // Don't let the timer keep the process alive
   if (timer && typeof timer === "object" && "unref" in timer) {
     ;(timer as { unref(): void }).unref()
   }
 
   // Flush on process exit to avoid data loss
-  const exitHandler = (): void => flush()
-  process.on("exit", exitHandler)
+  process.on("exit", flushInBackground)
 
   return {
     write(line: string): void {
@@ -125,10 +137,7 @@ export function createFileWriter(
         timer = null
       }
       try {
-        flush()
-      } catch {
-        // Swallow flush errors during close — data loss is unavoidable
-        // at this point, but we must still release the fd and exit handler.
+        flushInBackground()
       } finally {
         if (fd !== null) {
           // Borrowed std-stream descriptors stay open — closing fd 1/2 would
@@ -136,7 +145,7 @@ export function createFileWriter(
           if (stdFd === null) fs.closeSync(fd)
           fd = null
         }
-        process.removeListener("exit", exitHandler)
+        process.removeListener("exit", flushInBackground)
       }
     },
   }

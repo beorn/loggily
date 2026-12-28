@@ -158,6 +158,23 @@ export function safeStringify(value: unknown): string {
   })
 }
 
+export function formatFields(
+  props: Event["props"],
+  record?: Record<string, unknown>,
+): string {
+  const fallback = () => {
+    const marker = "[Unserializable properties]"
+    return record
+      ? JSON.stringify({ ...record, msg: `${record.msg} ${marker}` })
+      : marker
+  }
+  try {
+    return safeStringify(record ? { ...record, ...props } : props) ?? fallback()
+  } catch {
+    return fallback()
+  }
+}
+
 /** Human-facing console timestamps follow the host's local wall clock. */
 export function formatConsoleTime(time: number): string {
   const date = new Date(time)
@@ -174,7 +191,7 @@ export function formatConsoleEvent(event: Event): string {
     const message = `(${event.duration}ms)`
     let output = `${time} ${pc.magenta("SPAN")} ${ns} ${message}`
     if (event.props && Object.keys(event.props).length > 0) {
-      output += ` ${pc.dim(safeStringify(event.props))}`
+      output += ` ${pc.dim(formatFields(event.props))}`
     }
     return output
   }
@@ -203,14 +220,14 @@ export function formatConsoleEvent(event: Event): string {
 
   let output = `${time} ${levelStr} ${ns} ${event.message}`
   if (event.props && Object.keys(event.props).length > 0) {
-    output += ` ${pc.dim(safeStringify(event.props))}`
+    output += ` ${pc.dim(formatFields(event.props))}`
   }
   return output
 }
 
 export function formatJSONEvent(event: Event): string {
   if (event.kind === "span") {
-    return safeStringify({
+    return formatFields(event.props, {
       time: new Date(event.time).toISOString(),
       level: "span",
       name: event.namespace,
@@ -219,16 +236,14 @@ export function formatJSONEvent(event: Event): string {
       span_id: event.spanId,
       trace_id: event.traceId,
       parent_id: event.parentId,
-      ...event.props,
     })
   }
 
-  return safeStringify({
+  return formatFields(event.props, {
     time: new Date(event.time).toISOString(),
     level: event.level,
     name: event.namespace,
     msg: event.message,
-    ...event.props,
   })
 }
 
@@ -422,9 +437,10 @@ const OUTPUT_MAX_STRIKES = 3
  * the error channel for the logger itself must not recurse into the logger.
  * Routes through writeStderr (the `_process` guard) for browser safety.
  */
-function reportGuard(what: string, err: unknown): void {
-  const detail = err instanceof Error ? (err.stack ?? err.message) : String(err)
+export function reportGuard(what: string, err: unknown): void {
   try {
+    const detail =
+      err instanceof Error ? (err.stack ?? err.message) : String(err)
     writeStderr(`loggily: ${what}: ${detail}`)
   } catch {
     // The terminal fallback of the error channel itself: if stderr is gone

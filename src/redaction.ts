@@ -103,6 +103,7 @@ export function redactValue(
   seen = new WeakMap<object, unknown>(),
   redactStringValues = true,
   argv = false,
+  depth = 0,
 ): unknown {
   if (typeof value === "string") {
     return redactStringValues ? redactText(value, replacement) : value
@@ -122,14 +123,35 @@ export function redactValue(
     return existing
   }
 
+  if (depth >= 128) return "[Max depth]"
+
   if (typeof value === "function") {
     return redactFunction(
       value as (...args: unknown[]) => unknown,
       replacement,
       seen,
+      depth,
     )
   }
-  if (value instanceof Error) return redactError(value, replacement, seen)
+  if (typeof Buffer !== "undefined" && Buffer.isBuffer(value)) {
+    const clone = Buffer.from(value)
+    seen.set(value, clone)
+    return clone
+  }
+  if (typeof URL !== "undefined" && value instanceof URL) {
+    const url = new URL(value.href)
+    if (url.username) url.username = replacement
+    if (url.password) url.password = replacement
+    for (const key of url.searchParams.keys()) {
+      if (isSecretKey(key)) url.searchParams.set(key, replacement)
+    }
+    return redactText(url.href, replacement)
+  }
+  if (typeof DOMException !== "undefined" && value instanceof DOMException) {
+    return redactText(`${value.name}: ${value.message}`, replacement)
+  }
+  if (value instanceof Error)
+    return redactError(value, replacement, seen, depth)
   if (value instanceof Date) {
     const clone = new Date(value.getTime())
     seen.set(value, clone)
@@ -145,10 +167,10 @@ export function redactValue(
     seen.set(value, clone)
     for (const [key, entry] of value) {
       clone.set(
-        redactValue(key, replacement, seen, true),
+        redactValue(key, replacement, seen, true, false, depth + 1),
         typeof key === "string" && isSecretKey(key)
           ? replacement
-          : redactValue(entry, replacement, seen, true),
+          : redactValue(entry, replacement, seen, true, false, depth + 1),
       )
     }
     return clone
@@ -157,7 +179,7 @@ export function redactValue(
     const clone = new Set<unknown>()
     seen.set(value, clone)
     for (const entry of value) {
-      clone.add(redactValue(entry, replacement, seen, true))
+      clone.add(redactValue(entry, replacement, seen, true, false, depth + 1))
     }
     return clone
   }
@@ -165,7 +187,7 @@ export function redactValue(
     const clone: unknown[] = []
     seen.set(value, clone)
     for (const entry of value) {
-      clone.push(redactValue(entry, replacement, seen, true))
+      clone.push(redactValue(entry, replacement, seen, true, false, depth + 1))
     }
     if (argv) redactArgv(value, clone, replacement)
     return clone
@@ -185,6 +207,7 @@ export function redactValue(
       seen,
       !isCorrelationKey(key),
       key === "argv",
+      depth + 1,
     )
   }
   return clone
@@ -194,6 +217,7 @@ function redactFunction(
   value: (...args: unknown[]) => unknown,
   replacement: string,
   seen: WeakMap<object, unknown>,
+  depth: number,
 ): (...args: unknown[]) => unknown {
   const clone = function (this: unknown, ...args: unknown[]): unknown {
     return Reflect.apply(value, this, args)
@@ -210,6 +234,7 @@ function redactFunction(
           seen,
           !isCorrelationKey(key),
           key === "argv",
+          depth + 1,
         )
   }
   return clone
@@ -219,6 +244,7 @@ function redactError(
   error: Error,
   replacement: string,
   seen: WeakMap<object, unknown>,
+  depth: number,
 ): Error {
   const prototype = Object.getPrototypeOf(error) as object | null
   const clone = Object.create(prototype) as Error
@@ -229,7 +255,14 @@ function redactError(
     clone.stack = redactText(error.stack, replacement)
   }
   if (error.cause !== undefined) {
-    clone.cause = redactValue(error.cause, replacement, seen, true)
+    clone.cause = redactValue(
+      error.cause,
+      replacement,
+      seen,
+      true,
+      false,
+      depth + 1,
+    )
   }
   for (const key of Object.keys(error)) {
     if (key === "cause") continue
@@ -241,6 +274,7 @@ function redactError(
         seen,
         !isCorrelationKey(key),
         key === "argv",
+        depth + 1,
       )
     }
   }

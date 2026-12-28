@@ -35,7 +35,7 @@ import {
   formatConsoleTime,
   formatJSONEvent,
   getStderrLineWriter,
-  safeStringify,
+  formatFields,
 } from "./pipeline.js"
 
 export type ConsoleSink = (event: Event) => void
@@ -199,7 +199,7 @@ export function createBrowserConsoleSink(
       const args = userArgsOf(event)
       const spanPropsString =
         args.length > 0
-          ? ` ${safeStringify(Object.assign({}, ...args.filter(isPlainRecord)))}`
+          ? ` ${formatFields(Object.assign({}, ...args.filter(isPlainRecord)))}`
           : ""
       // Spans: compact format; include props inline because DevTools arg
       // ordering would otherwise separate the duration from its context.

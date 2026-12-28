@@ -284,6 +284,63 @@ describe("child loggers with context", () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe("JSON format configuration", () => {
+  test.each([
+    ["bytes", Buffer.from([7, 42]), "42"],
+    [
+      "url",
+      new URL("https://private-value@example.org/path?token=private-value"),
+      "example.org/path",
+    ],
+    ["exception", new DOMException("not ready", "AbortError"), "not ready"],
+  ] as const)("JSON keeps a readable %s record", (name, value, detail) => {
+    const { lines, writer } = createCapture()
+    const log = createLogger(name, [{ format: "json" }, writer])
+    log.info?.("read", { nested: { value } })
+    expect(lines).toHaveLength(1)
+    expect(parseJSON(lines[0]!)).toMatchObject({ msg: "read" })
+    expect(JSON.stringify(parseJSON(lines[0]!).nested.value)).toContain(detail)
+    expect(lines[0]).not.toContain("private-value")
+  })
+
+  test("JSON bounds deep input and keeps the rest of the record", () => {
+    const { lines, writer } = createCapture()
+    const log = createLogger("deep", [{ format: "json" }, writer])
+    let nested: unknown = "end"
+    for (let i = 0; i < 20000; i++) nested = { next: nested }
+    log.info?.("read", { nested, count: 2, password: "private-value" })
+    expect(lines).toHaveLength(1)
+    expect(parseJSON(lines[0]!)).toMatchObject({
+      count: 2,
+      password: "[REDACTED]",
+    })
+    expect(lines[0]).toContain("[Max depth]")
+  })
+
+  test.each(["json", "console"] as const)(
+    "keeps writing %s lines after unprintable fields",
+    (format) => {
+      const { lines, writer } = createCapture()
+      const log = createLogger("fields", [{ format }, writer])
+      const value = {
+        toJSON() {
+          throw new Error("private-value")
+        },
+      }
+      for (let i = 0; i < 3; i++) log.info?.("reading", { value })
+      log.info?.("ready")
+      expect(lines).toHaveLength(4)
+      expect(lines[0]).toContain("reading")
+      expect(lines[0]).toContain("[Unserializable properties]")
+      expect(lines[0]).not.toContain("private-value")
+      expect(lines[3]).toContain("ready")
+      if (format === "json")
+        expect(parseJSON(lines[0]!)).toMatchObject({
+          name: "fields",
+          level: "info",
+        })
+    },
+  )
+
   test("format: 'json' in config produces JSON output", () => {
     const log = createLogger("test", [
       { level: "trace", format: "json" },

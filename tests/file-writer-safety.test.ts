@@ -39,6 +39,39 @@ describe("file-writer safety", () => {
     vi.restoreAllMocks()
   })
 
+  test("a timed flush reports once per outage and retries pending lines", () => {
+    vi.useFakeTimers()
+    const report = vi.spyOn(process.stderr, "write").mockReturnValue(true)
+    const writer = createFileWriter("/dev/stdout", {
+      flushInterval: 10,
+      __fs: {
+        openSync: mockOpenSync,
+        writeSync: mockWriteSync,
+        closeSync: mockCloseSync,
+      },
+    })
+    const fail = () => {
+      throw new Error("disk full")
+    }
+    try {
+      mockWriteSync.mockImplementationOnce(fail).mockImplementationOnce(fail)
+      writer.write("first")
+      expect(() => vi.advanceTimersByTime(20)).not.toThrow()
+      expect(report).toHaveBeenCalledTimes(1)
+      expect(report.mock.calls[0]![0]).toContain("disk full")
+      writer.write("second")
+      vi.advanceTimersByTime(10)
+      expect(mockWriteSync).toHaveBeenLastCalledWith(1, "first\nsecond\n")
+      mockWriteSync.mockImplementationOnce(fail)
+      writer.write("third")
+      vi.advanceTimersByTime(10)
+      expect(report).toHaveBeenCalledTimes(2)
+    } finally {
+      writer.close()
+      vi.useRealTimers()
+    }
+  })
+
   test("buffer is preserved when writeSync throws", () => {
     const writer = createFileWriter("/fake/path.log", {
       bufferSize: 999999,
@@ -77,6 +110,7 @@ describe("file-writer safety", () => {
   })
 
   test("close() runs closeSync and removeListener even when flush() throws", () => {
+    const report = vi.spyOn(process.stderr, "write").mockReturnValue(true)
     const writer = createFileWriter("/fake/path.log", {
       bufferSize: 999999,
       flushInterval: 60000,
@@ -97,6 +131,7 @@ describe("file-writer safety", () => {
 
     // close() should not throw even though flush() fails internally
     expect(() => writer.close()).not.toThrow()
+    expect(report).toHaveBeenCalledWith(expect.stringContaining("disk full"))
 
     // closeSync should have been called (fd cleanup)
     expect(mockCloseSync).toHaveBeenCalledWith(42)
