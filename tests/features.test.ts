@@ -294,7 +294,7 @@ describe("JSON format configuration", () => {
     ["exception", new DOMException("not ready", "AbortError"), "not ready"],
   ] as const)("JSON keeps a readable %s record", (name, value, detail) => {
     const { lines, writer } = createCapture()
-    const log = createLogger(name, [{ format: "json" }, writer])
+    const log = createLogger(name, [{ level: "info", format: "json" }, writer])
     log.info?.("read", { nested: { value } })
     expect(lines).toHaveLength(1)
     expect(parseJSON(lines[0]!)).toMatchObject({ msg: "read" })
@@ -304,7 +304,10 @@ describe("JSON format configuration", () => {
 
   test("JSON bounds deep input and keeps the rest of the record", () => {
     const { lines, writer } = createCapture()
-    const log = createLogger("deep", [{ format: "json" }, writer])
+    const log = createLogger("deep", [
+      { level: "info", format: "json" },
+      writer,
+    ])
     let nested: unknown = "end"
     for (let i = 0; i < 20000; i++) nested = { next: nested }
     log.info?.("read", { nested, count: 2, password: "private-value" })
@@ -320,7 +323,7 @@ describe("JSON format configuration", () => {
     "keeps writing %s lines after unprintable fields",
     (format) => {
       const { lines, writer } = createCapture()
-      const log = createLogger("fields", [{ format }, writer])
+      const log = createLogger("fields", [{ level: "info", format }, writer])
       const value = {
         toJSON() {
           throw new Error("private-value")
@@ -333,11 +336,12 @@ describe("JSON format configuration", () => {
       expect(lines[0]).toContain("[Unserializable properties]")
       expect(lines[0]).not.toContain("private-value")
       expect(lines[3]).toContain("ready")
-      if (format === "json")
+      if (format === "json") {
         expect(parseJSON(lines[0]!)).toMatchObject({
           name: "fields",
           level: "info",
         })
+      }
     },
   )
 
@@ -1016,6 +1020,7 @@ describe("withRedaction", () => {
   test("applies the same field policy to records and maps", () => {
     const seen: Event[] = []
     const log = createLogger("fields", [
+      { level: "info" },
       (event) => {
         seen.push(event)
         return event
